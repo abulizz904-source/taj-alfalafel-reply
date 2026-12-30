@@ -14,6 +14,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Make voice files
+        run: |
+          pip install edge-tts
+          mkdir -p app/src/main/res/raw
+          edge-tts --voice ar-SA-HamedNeural --rate=+5% --text "وعليكم السلام ورحمة الله، أهلاً وسهلاً بك في تاج الفلافل. احنا مشغولين الحين في تجهيز الطلبات. إذا يناسبك، ارسل طلبك رسالة نصية، واكتب العنوان، ووضح الصوصات اللي تبغاها، وبنأكد لك الطلب. تمام كذا؟ يعطيك العافية، ننتظر رسالتك، مع السلامة" --write-media app/src/main/res/raw/msg1.mp3
+          edge-tts --voice ar-SA-HamedNeural --rate=+5% --text "وعليكم السلام، أهلاً بك مرة ثانية في تاج الفلافل. طلبك قيد التجهيز إن شاء الله، اصبر علينا شوية وبنرسل لك رسالة أول ما يطلع التوصيل. يعطيك العافية، مع السلامة" --write-media app/src/main/res/raw/msg2.mp3
+          edge-tts --voice ar-SA-HamedNeural --rate=+5% --text "وعليكم السلام ورحمة الله، أهلاً وسهلاً بك في تاج الفلافل. خلص دوامنا اليوم، نستقبلكم بكرة إن شاء الله من الساعة سبعة صباحاً. يعطيك العافية، مع السلامة" --write-media app/src/main/res/raw/msg3.mp3
       - name: Create app files
         run: |
           mkdir -p app/src/main/java/com/taj/falafel
@@ -31,7 +38,7 @@ jobs:
           android {
               namespace 'com.taj.falafel'
               compileSdk 34
-              defaultConfig { applicationId 'com.taj.falafel'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+              defaultConfig { applicationId 'com.taj.falafel'; minSdk 26; targetSdk 34; versionCode 2; versionName '2.0' }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -61,6 +68,7 @@ jobs:
           import android.Manifest;
           import android.app.Activity;
           import android.content.SharedPreferences;
+          import android.media.MediaPlayer;
           import android.os.Bundle;
           import android.widget.*;
           public class MainActivity extends Activity {
@@ -85,6 +93,15 @@ jobs:
                   sw.setChecked(p.getBoolean("enabled", false));
                   sw.setOnCheckedChangeListener((v, c) -> p.edit().putBoolean("enabled", c).apply());
                   l.addView(sw);
+                  Button btn = new Button(this);
+                  btn.setText("تجربة الصوت");
+                  btn.setTextSize(20);
+                  btn.setOnClickListener(v -> {
+                      MediaPlayer mp = MediaPlayer.create(this, R.raw.msg1);
+                      mp.setOnCompletionListener(m -> m.release());
+                      mp.start();
+                  });
+                  l.addView(btn);
                   setContentView(l);
               }
           }
@@ -93,11 +110,9 @@ jobs:
           package com.taj.falafel;
           import android.content.*;
           import android.media.*;
-          import android.os.Bundle;
-          import android.speech.tts.*;
           import android.telecom.TelecomManager;
           import android.telephony.TelephonyManager;
-          import java.util.*;
+          import java.util.Calendar;
           public class CallReceiver extends BroadcastReceiver {
               static boolean busy = false;
               public void onReceive(Context ctx, Intent intent) {
@@ -130,36 +145,17 @@ jobs:
                           am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0);
                           Calendar cal = Calendar.getInstance();
                           int mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
-                          String msg;
-                          if (mins < 7 * 60 || mins > 23 * 60 + 30) {
-                              msg = "وعليكم السلام ورحمة الله، أهلاً وسهلاً بك في تاج الفلافل. خلص دوامنا اليوم، نستقبلكم بكرة إن شاء الله من الساعة سبعة صباحاً. يعطيك العافية، مع السلامة";
-                          } else if (c == 2) {
-                              msg = "وعليكم السلام، أهلاً بك مرة ثانية في تاج الفلافل. طلبك قيد التجهيز إن شاء الله، اصبر علينا شوية وبنرسل لك رسالة أول ما يطلع التوصيل. يعطيك العافية، مع السلامة";
-                          } else {
-                              msg = "وعليكم السلام ورحمة الله، أهلاً وسهلاً بك في تاج الفلافل. احنا مشغولين الحين في تجهيز الطلبات. إذا يناسبك، ارسل طلبك رسالة نصية، واكتب العنوان، ووضح الصوصات اللي تبغاها، وبنأكد لك الطلب. تمام كذا؟ يعطيك العافية، ننتظر رسالتك، مع السلامة";
-                          }
+                          int res = R.raw.msg1;
+                          if (mins < 7 * 60 || mins > 23 * 60 + 30) res = R.raw.msg3;
+                          else if (c == 2) res = R.raw.msg2;
+                          MediaPlayer mp = MediaPlayer.create(ctx, res);
+                          mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
                           final Object lock = new Object();
-                          final boolean[] done = {false};
-                          TextToSpeech[] holder = new TextToSpeech[1];
-                          holder[0] = new TextToSpeech(ctx, status -> {
-                              if (status == TextToSpeech.SUCCESS) {
-                                  holder[0].setLanguage(new Locale("ar"));
-                                  holder[0].setSpeechRate(1.05f);
-                                  Bundle params = new Bundle();
-                                  params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
-                                  holder[0].setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                                      public void onStart(String id) {}
-                                      public void onDone(String id) { synchronized (lock) { done[0] = true; lock.notifyAll(); } }
-                                      public void onError(String id) { synchronized (lock) { done[0] = true; lock.notifyAll(); } }
-                                  });
-                                  holder[0].speak(msg, TextToSpeech.QUEUE_FLUSH, params, "taj1");
-                              } else {
-                                  synchronized (lock) { done[0] = true; lock.notifyAll(); }
-                              }
-                          });
-                          synchronized (lock) { if (!done[0]) lock.wait(30000); }
+                          mp.setOnCompletionListener(m -> { synchronized (lock) { lock.notifyAll(); } });
+                          mp.start();
+                          synchronized (lock) { lock.wait(40000); }
+                          mp.release();
                           Thread.sleep(700);
-                          if (holder[0] != null) holder[0].shutdown();
                           am.setStreamVolume(AudioManager.STREAM_MUSIC, oldVol, 0);
                           am.setSpeakerphoneOn(false);
                           am.setMode(AudioManager.MODE_NORMAL);
