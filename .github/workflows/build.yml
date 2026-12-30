@@ -1,0 +1,181 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create app files
+        run: |
+          mkdir -p app/src/main/java/com/taj/falafel
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "TajFalafel"
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.taj.falafel'
+              compileSdk 34
+              defaultConfig { applicationId 'com.taj.falafel'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS"/>
+              <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
+              <uses-permission android:name="android.permission.READ_CALL_LOG"/>
+              <uses-permission android:name="android.permission.SEND_SMS"/>
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+              <application android:label="رد تاج الفلافل" android:theme="@android:style/Theme.Material.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <receiver android:name=".CallReceiver" android:exported="true">
+                      <intent-filter><action android:name="android.intent.action.PHONE_STATE"/></intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/taj/falafel/MainActivity.java <<'EOF'
+          package com.taj.falafel;
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.SharedPreferences;
+          import android.os.Bundle;
+          import android.widget.*;
+          public class MainActivity extends Activity {
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  requestPermissions(new String[]{Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.SEND_SMS, Manifest.permission.RECORD_AUDIO}, 1);
+                  SharedPreferences p = getSharedPreferences("taj", MODE_PRIVATE);
+                  LinearLayout l = new LinearLayout(this);
+                  l.setOrientation(LinearLayout.VERTICAL);
+                  l.setPadding(60, 80, 60, 60);
+                  TextView t = new TextView(this);
+                  t.setText("رد تاج الفلافل");
+                  t.setTextSize(30);
+                  l.addView(t);
+                  TextView s = new TextView(this);
+                  s.setText("الدوام: ٧ صباحاً إلى ١١:٣٠ مساءً");
+                  s.setTextSize(18);
+                  l.addView(s);
+                  Switch sw = new Switch(this);
+                  sw.setText("تشغيل الرد الآلي");
+                  sw.setTextSize(22);
+                  sw.setChecked(p.getBoolean("enabled", false));
+                  sw.setOnCheckedChangeListener((v, c) -> p.edit().putBoolean("enabled", c).apply());
+                  l.addView(sw);
+                  setContentView(l);
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/taj/falafel/CallReceiver.java <<'EOF'
+          package com.taj.falafel;
+          import android.content.*;
+          import android.media.*;
+          import android.os.Bundle;
+          import android.speech.tts.*;
+          import android.telecom.TelecomManager;
+          import android.telephony.TelephonyManager;
+          import java.util.*;
+          public class CallReceiver extends BroadcastReceiver {
+              static boolean busy = false;
+              public void onReceive(Context ctx, Intent intent) {
+                  String state = intent.getStringExtra(TelephonyManager.EXTRA_STATE);
+                  if (!TelephonyManager.EXTRA_STATE_RINGING.equals(state) || busy) return;
+                  SharedPreferences p = ctx.getSharedPreferences("taj", Context.MODE_PRIVATE);
+                  if (!p.getBoolean("enabled", false)) return;
+                  String number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
+                  if (number == null) number = "unknown";
+                  long now = System.currentTimeMillis();
+                  int count = 1;
+                  if (number.equals(p.getString("lastNumber", "")) && now - p.getLong("lastTime", 0) < 30 * 60 * 1000) {
+                      count = p.getInt("count", 1) + 1;
+                  }
+                  p.edit().putString("lastNumber", number).putLong("lastTime", now).putInt("count", count).apply();
+                  if (count >= 3) return;
+                  busy = true;
+                  final PendingResult pr = goAsync();
+                  final int c = count;
+                  new Thread(() -> {
+                      try {
+                          Thread.sleep(1200);
+                          TelecomManager tm = (TelecomManager) ctx.getSystemService(Context.TELECOM_SERVICE);
+                          tm.acceptRingingCall();
+                          Thread.sleep(800);
+                          AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+                          int oldVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                          am.setMode(AudioManager.MODE_IN_CALL);
+                          am.setSpeakerphoneOn(true);
+                          am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0);
+                          Calendar cal = Calendar.getInstance();
+                          int mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+                          String msg;
+                          if (mins < 7 * 60 || mins > 23 * 60 + 30) {
+                              msg = "وعليكم السلام ورحمة الله، أهلاً وسهلاً بك في تاج الفلافل. خلص دوامنا اليوم، نستقبلكم بكرة إن شاء الله من الساعة سبعة صباحاً. يعطيك العافية، مع السلامة";
+                          } else if (c == 2) {
+                              msg = "وعليكم السلام، أهلاً بك مرة ثانية في تاج الفلافل. طلبك قيد التجهيز إن شاء الله، اصبر علينا شوية وبنرسل لك رسالة أول ما يطلع التوصيل. يعطيك العافية، مع السلامة";
+                          } else {
+                              msg = "وعليكم السلام ورحمة الله، أهلاً وسهلاً بك في تاج الفلافل. احنا مشغولين الحين في تجهيز الطلبات. إذا يناسبك، ارسل طلبك رسالة نصية، واكتب العنوان، ووضح الصوصات اللي تبغاها، وبنأكد لك الطلب. تمام كذا؟ يعطيك العافية، ننتظر رسالتك، مع السلامة";
+                          }
+                          final Object lock = new Object();
+                          final boolean[] done = {false};
+                          TextToSpeech[] holder = new TextToSpeech[1];
+                          holder[0] = new TextToSpeech(ctx, status -> {
+                              if (status == TextToSpeech.SUCCESS) {
+                                  holder[0].setLanguage(new Locale("ar"));
+                                  holder[0].setSpeechRate(1.05f);
+                                  Bundle params = new Bundle();
+                                  params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+                                  holder[0].setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                                      public void onStart(String id) {}
+                                      public void onDone(String id) { synchronized (lock) { done[0] = true; lock.notifyAll(); } }
+                                      public void onError(String id) { synchronized (lock) { done[0] = true; lock.notifyAll(); } }
+                                  });
+                                  holder[0].speak(msg, TextToSpeech.QUEUE_FLUSH, params, "taj1");
+                              } else {
+                                  synchronized (lock) { done[0] = true; lock.notifyAll(); }
+                              }
+                          });
+                          synchronized (lock) { if (!done[0]) lock.wait(30000); }
+                          Thread.sleep(700);
+                          if (holder[0] != null) holder[0].shutdown();
+                          am.setStreamVolume(AudioManager.STREAM_MUSIC, oldVol, 0);
+                          am.setSpeakerphoneOn(false);
+                          am.setMode(AudioManager.MODE_NORMAL);
+                          tm.endCall();
+                      } catch (Exception e) {
+                      } finally {
+                          busy = false;
+                          pr.finish();
+                      }
+                  }).start();
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: taj-falafel-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
